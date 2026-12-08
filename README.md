@@ -108,6 +108,3 @@ web/         REST controllers + error handling     config/ demo data
 - [ ] k6 load test with Prometheus / Grafana metrics
 - [ ] Key rotation via a KMS
 
-## Credits
-
-Inspired by [perryvegehan/UPI_Without_Internet](https://github.com/perryvegehan/UPI_Without_Internet). Rebuilt from scratch.
