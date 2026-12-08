@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UPI Offline Mesh</title>
+<style>
+  :root { --bg:#0f1419; --card:#1a2129; --line:#2a333d; --text:#e6e9ec; --muted:#8a96a3;
+          --accent:#4f9dff; --ok:#3ecf8e; --warn:#f5a524; --bad:#f2555a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:20px 28px; border-bottom:1px solid var(--line); }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:4px 0 0; color:var(--muted); }
+  main { display:grid; grid-template-columns: 340px 1fr; gap:20px; padding:20px 28px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:20px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 4px; }
+  select, input { width:100%; padding:8px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; }
+  button { padding:9px 12px; border:0; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; margin:10px 6px 0 0; }
+  button.secondary { background:#2f3a46; }
+  button.danger { background:var(--bad); }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  .devices { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:10px; }
+  .device { border:1px solid var(--line); border-radius:8px; padding:10px; cursor:pointer; }
+  .device.online { border-color:var(--ok); }
+  .device .name { font-weight:600; }
+  .device .meta { color:var(--muted); font-size:12px; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:11px; font-weight:600; }
+  .SETTLED { background:#163d2c; color:var(--ok); } .DUPLICATE { background:#3a2f12; color:var(--warn); }
+  .REJECTED, .INVALID, .STALE { background:#3d1a1c; color:var(--bad); }
+  #log { font-family:ui-monospace,Menlo,monospace; font-size:12px; max-height:220px; overflow:auto; white-space:pre-wrap; color:var(--muted); }
+  .hint { color:var(--muted); font-size:12px; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>UPI Offline Mesh</h1>
+  <p>Encrypted payments hop phone-to-phone without internet; whichever phone gets online first uploads them, and the server settles each one exactly once.</p>
+</header>
+<main>
+  <section>
+    <div class="card">
+      <h2>1 · Pay while offline</h2>
+      <label>From phone</label>
+      <select id="device"></select>
+      <label>Sender</label>
+      <select id="sender"></select>
+      <label>Receiver</label>
+      <select id="receiver"></select>
+      <label>Amount (₹)</label>
+      <input id="amount" type="number" min="1" step="0.01" value="250">
+      <button onclick="inject()">Create payment</button>
+    </div>
+    <div class="card">
+      <h2>2 · Spread &amp; upload</h2>
+      <button onclick="gossip()">Gossip round</button>
+      <button onclick="flush()">Bridges upload</button>
+      <button class="secondary" onclick="runDemo()">Run full demo</button>
+      <button class="danger" onclick="reset()">Reset</button>
+      <p class="hint">Gossip copies every packet to every phone in range. Then all online bridges upload at the same moment, so the same payment arrives several times — watch it settle once.</p>
+    </div>
+    <div class="card">
+      <h2>Log</h2>
+      <div id="log"></div>
+    </div>
+  </section>
+  <section>
+    <div class="card">
+      <h2>Devices <span class="hint">(click to toggle internet)</span></h2>
+      <div class="devices" id="devices"></div>
+    </div>
+    <div class="card">
+      <h2>Accounts</h2>
+      <table><thead><tr><th>UPI ID</th><th>Name</th><th>Balance (₹)</th></tr></thead><tbody id="accounts"></tbody></table>
+    </div>
+    <div class="card">
+      <h2>Ledger</h2>
+      <table><thead><tr><th>#</th><th>From → To</th><th>₹</th><th>Status</th><th>Bridge</th><th>Hops</th><th>Packet</th></tr></thead><tbody id="txs"></tbody></table>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const log = msg => { $('log').textContent = new Date().toLocaleTimeString() + '  ' + msg + '\n' + $('log').textContent; };
+
+async function api(method, path, body) {
+  const res = await fetch(path, { method, headers: {'Content-Type':'application/json'}, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+async function refresh() {
+  const [accounts, devices, txs] = await Promise.all([api('GET','/api/accounts'), api('GET','/api/mesh/devices'), api('GET','/api/transactions')]);
+  $('accounts').innerHTML = accounts.map(a => `<tr><td>${esc(a.vpa)}</td><td>${esc(a.holderName)}</td><td>${Number(a.balance).toFixed(2)}</td></tr>`).join('');
+  $('devices').innerHTML = devices.map(d => `<div class="device ${d.online?'online':''}" onclick="toggle('${esc(d.id)}', ${!d.online})">
+      <div class="name">${esc(d.id)}</div><div class="meta">${d.online?'🌐 online':'📵 offline'} · ${d.packetCount} packet(s)</div></div>`).join('');
+  $('txs').innerHTML = txs.map(t => `<tr><td>${t.id}</td><td>${esc(t.senderVpa)} → ${esc(t.receiverVpa)}</td><td>${Number(t.amount).toFixed(2)}</td>
+      <td><span class="pill ${t.status}">${t.status}</span>${t.failureReason?' '+esc(t.failureReason):''}</td><td>${esc(t.bridgeDeviceId)}</td><td>${t.hopCount}</td><td>${esc(t.packetHash.slice(0,10))}…</td></tr>`).join('')
+      || '<tr><td colspan="7" class="hint">No settlements yet</td></tr>';
+  const keep = id => $(id).value;
+  const prev = { device: keep('device'), sender: keep('sender'), receiver: keep('receiver') };
+  $('device').innerHTML = devices.filter(d => !d.online).map(d => `<option>${esc(d.id)}</option>`).join('');
+  $('sender').innerHTML = $('receiver').innerHTML = accounts.map(a => `<option>${esc(a.vpa)}</option>`).join('');
+  if (prev.device) $('device').value = prev.device;
+  $('sender').value = prev.sender || 'alice@upi';
+  $('receiver').value = prev.receiver || 'bob@upi';
+}
+
+async function inject() {
+  try {
+    const p = await api('POST','/api/mesh/inject', { deviceId:$('device').value, senderVpa:$('sender').value, receiverVpa:$('receiver').value, amount:$('amount').value });
+    log(`Packet ${p.packetId.slice(0,8)} created on ${$('device').value} (ciphertext ${p.ciphertext.length} chars, unreadable to relays)`);
+  } catch (e) { log('Error: ' + e.message); }
+  refresh();
+}
+async function gossip() { const r = await api('POST','/api/mesh/gossip'); log(`Gossip round: ${r.transfers} packet copies moved`); refresh(); }
+async function flush() {
+  const results = await api('POST','/api/mesh/flush');
+  const counts = results.reduce((m, r) => (m[r.outcome] = (m[r.outcome]||0)+1, m), {});
+  log('Bridges uploaded ' + results.length + ' packet(s): ' + (Object.entries(counts).map(([k,v]) => `${v} ${k}`).join(', ') || 'nothing to upload'));
+  refresh();
+}
+async function toggle(id, value) { await api('POST', `/api/mesh/devices/${encodeURIComponent(id)}/online?value=${value}`); refresh(); }
+async function reset() { await api('POST','/api/mesh/reset'); $('log').textContent=''; log('Reset'); refresh(); }
+async function runDemo() {
+  await reset();
+  await api('POST','/api/mesh/inject', { deviceId:'phone-alice', senderVpa:'alice@upi', receiverVpa:'bob@upi', amount:500 });
+  await api('POST','/api/mesh/inject', { deviceId:'phone-carol', senderVpa:'carol@upi', receiverVpa:'dave@upi', amount:200 });
+  await api('POST','/api/mesh/inject', { deviceId:'phone-bob', senderVpa:'dave@upi', receiverVpa:'alice@upi', amount:9999 });
+  log('3 offline payments created (the last one exceeds Dave\'s balance)');
+  await gossip();
+  await flush();
+}
+refresh();
+</script>
+</body>
+</html>
